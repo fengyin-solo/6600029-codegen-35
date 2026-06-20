@@ -1,6 +1,14 @@
 import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
-import type { Waypoint, NoFlyZone, TerrainPoint, FlightPlan, DroneConfig } from '../types';
+import axios from 'axios';
+import type {
+  Waypoint,
+  NoFlyZone,
+  TerrainPoint,
+  FlightPlan,
+  DroneConfig,
+  SharePreviewResponse,
+} from '../types';
 import {
   aStarPathfind,
   rrtPathfind,
@@ -12,6 +20,8 @@ import {
   mockTerrainData,
 } from '../utils/pathfinding';
 
+const API_BASE = 'http://localhost:8080/api';
+
 export const useDroneStore = defineStore('drone', () => {
   const waypoints = ref<Waypoint[]>([]);
   const noFlyZones = ref<NoFlyZone[]>([]);
@@ -21,6 +31,11 @@ export const useDroneStore = defineStore('drone', () => {
   const isSimulating = ref(false);
   const simProgress = ref(0);
   const mapCenter = ref<[number, number]>([39.9, 116.4]);
+  const shareLoading = ref(false);
+  const shareToken = ref<string | null>(null);
+  const shareUrl = ref<string | null>(null);
+  const shareExpiresAt = ref<number | null>(null);
+  const sharePreview = ref<SharePreviewResponse | null>(null);
 
   const droneConfig = ref<DroneConfig>({
     maxAltitude: 500,
@@ -108,6 +123,76 @@ export const useDroneStore = defineStore('drone', () => {
     return exportKML(currentPlan.value);
   }
 
+  // ─── Share Preview ────────────────────────────────────────────────────────
+
+  async function generateShare(): Promise<SharePreviewResponse | null> {
+    if (!currentPlan.value && waypoints.value.length < 2) return null;
+    shareLoading.value = true;
+    shareToken.value = null;
+    shareUrl.value = null;
+
+    try {
+      if (!currentPlan.value) updatePlan();
+
+      const payload = {
+        id: currentPlan.value?.id,
+        name: currentPlan.value?.name ?? 'Flight Plan',
+        waypoints: waypoints.value,
+        totalDistance: currentPlan.value?.totalDistance ?? 0,
+        estimatedTime: currentPlan.value?.estimatedTime ?? 0,
+        batteryUsage: currentPlan.value?.batteryUsage ?? 0,
+        algorithm: currentPlan.value?.algorithm ?? selectedAlgorithm.value,
+      };
+
+      const { data } = await axios.post<SharePreviewResponse>(
+        `${API_BASE}/share/generate`,
+        payload
+      );
+      shareToken.value = data.token;
+      shareUrl.value = location.origin + location.pathname + '#' + data.shareUrl;
+      shareExpiresAt.value = data.expiresAt;
+      sharePreview.value = data;
+      return data;
+    } catch (e) {
+      console.error('Failed to generate share:', e);
+      return null;
+    } finally {
+      shareLoading.value = false;
+    }
+  }
+
+  async function loadSharePreview(token: string): Promise<SharePreviewResponse | null> {
+    shareLoading.value = true;
+    sharePreview.value = null;
+    try {
+      const { data } = await axios.get<SharePreviewResponse>(
+        `${API_BASE}/share/${token}`
+      );
+      sharePreview.value = data;
+      shareToken.value = data.token;
+      shareExpiresAt.value = data.expiresAt;
+      if (data.flightPlan) {
+        waypoints.value = data.flightPlan.waypoints ?? [];
+        currentPlan.value = data.flightPlan;
+      }
+      if (data.noFlyZones) noFlyZones.value = data.noFlyZones;
+      if (data.terrainData) terrainData.value = data.terrainData;
+      return data;
+    } catch (e) {
+      console.error('Failed to load share preview:', e);
+      return null;
+    } finally {
+      shareLoading.value = false;
+    }
+  }
+
+  function clearShare() {
+    shareToken.value = null;
+    shareUrl.value = null;
+    shareExpiresAt.value = null;
+    sharePreview.value = null;
+  }
+
   // ─── Computed ─────────────────────────────────────────────────────────────
   const totalDistance = computed(() => {
     if (!currentPlan.value) return 0;
@@ -160,6 +245,11 @@ export const useDroneStore = defineStore('drone', () => {
     estimatedTime,
     batteryPercent,
     terrainProfile,
+    shareLoading,
+    shareToken,
+    shareUrl,
+    shareExpiresAt,
+    sharePreview,
     addWaypoint,
     removeWaypoint,
     updateWaypoint,
@@ -169,5 +259,8 @@ export const useDroneStore = defineStore('drone', () => {
     loadMockData,
     exportPlan,
     updatePlan,
+    generateShare,
+    loadSharePreview,
+    clearShare,
   };
 });
